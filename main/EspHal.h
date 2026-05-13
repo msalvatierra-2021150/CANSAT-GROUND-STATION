@@ -11,7 +11,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-// CRITICAL HEADERS FOR ESP-IDF v6.0
 #include "driver/gpio.h"
 #include "esp_rom_gpio.h"
 #include "rom/gpio.h"
@@ -24,6 +23,7 @@
 #include "soc/rtc.h"
 #include "soc/spi_reg.h"
 #include "soc/spi_struct.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define LOW (0x0)
@@ -36,7 +36,10 @@
 
 #define MATRIX_DETACH_OUT_SIG (0x100)
 #define MATRIX_DETACH_IN_LOW_PIN (0x30)
+
+#ifndef MHZ
 #define MHZ 1000000UL
+#endif
 
 #define ClkRegToFreq(reg)                                                      \
   (apb_freq / (((reg)->clkdiv_pre + 1) * ((reg)->clkcnt_n + 1)))
@@ -61,27 +64,33 @@ static uint32_t getApbFrequency() {
 
 static uint32_t spiFrequencyToClockDiv(uint32_t freq) {
   uint32_t apb_freq = getApbFrequency();
-  if (freq >= apb_freq)
+  if (freq >= apb_freq) {
     return 0x80000000;
+  }
+
   const spiClk_t minFreqReg = {0x7FFFF000};
   uint32_t minFreq = ClkRegToFreq((spiClk_t *)&minFreqReg);
-  if (freq < minFreq)
+  if (freq < minFreq) {
     return minFreqReg.value;
+  }
 
   uint8_t calN = 1;
   spiClk_t bestReg = {0};
   int32_t bestFreq = 0;
+
   while (calN <= 0x3F) {
     spiClk_t reg = {0};
-    int32_t calFreq;
+    int32_t calFreq = 0;
     int32_t calPre;
     reg.clkcnt_n = calN;
+
     int8_t calPreVari = -2;
     while (calPreVari++ <= 1) {
       calPre = (((apb_freq / (reg.clkcnt_n + 1)) / freq) - 1) + calPreVari;
       reg.clkdiv_pre = (calPre > 0x1FFF) ? 0x1FFF : (calPre <= 0 ? 0 : calPre);
       reg.clkcnt_l = ((reg.clkcnt_n + 1) / 2);
       calFreq = ClkRegToFreq(&reg);
+
       if (calFreq == (int32_t)freq) {
         memcpy(&bestReg, &reg, sizeof(bestReg));
         break;
@@ -92,11 +101,14 @@ static uint32_t spiFrequencyToClockDiv(uint32_t freq) {
         }
       }
     }
-    if (calFreq == (int32_t)freq)
+
+    if (calFreq == (int32_t)freq) {
       break;
+    }
     calN++;
   }
-  return (bestReg.value);
+
+  return bestReg.value;
 }
 
 class EspHal : public RadioLibHal {
@@ -109,8 +121,10 @@ public:
   void term() override { spiEnd(); }
 
   void pinMode(uint32_t pin, uint32_t mode) override {
-    if (pin == RADIOLIB_NC)
+    if (pin == RADIOLIB_NC) {
       return;
+    }
+
     gpio_config_t conf = {.pin_bit_mask = (1ULL << pin),
                           .mode = (gpio_mode_t)mode,
                           .pull_up_en = GPIO_PULLUP_DISABLE,
@@ -120,8 +134,9 @@ public:
   }
 
   void digitalWrite(uint32_t pin, uint32_t value) override {
-    if (pin != RADIOLIB_NC)
+    if (pin != RADIOLIB_NC) {
       gpio_set_level((gpio_num_t)pin, value);
+    }
   }
 
   uint32_t digitalRead(uint32_t pin) override {
@@ -130,8 +145,10 @@ public:
 
   void attachInterrupt(uint32_t interruptNum, void (*interruptCb)(void),
                        uint32_t mode) override {
-    if (interruptNum == RADIOLIB_NC)
+    if (interruptNum == RADIOLIB_NC) {
       return;
+    }
+
     gpio_install_isr_service(0);
     gpio_set_intr_type((gpio_num_t)interruptNum, (gpio_int_type_t)(mode & 0x7));
     gpio_isr_handler_add((gpio_num_t)interruptNum,
@@ -139,8 +156,10 @@ public:
   }
 
   void detachInterrupt(uint32_t interruptNum) override {
-    if (interruptNum == RADIOLIB_NC)
+    if (interruptNum == RADIOLIB_NC) {
       return;
+    }
+
     gpio_isr_handler_remove((gpio_num_t)interruptNum);
     gpio_set_intr_type((gpio_num_t)interruptNum, GPIO_INTR_DISABLE);
   }
@@ -157,49 +176,58 @@ public:
   unsigned long millis() override {
     return (unsigned long)(esp_timer_get_time() / 1000ULL);
   }
+
   unsigned long micros() override {
     return (unsigned long)(esp_timer_get_time());
   }
 
   long pulseIn(uint32_t pin, uint32_t state, unsigned long timeout) override {
-    if (pin == RADIOLIB_NC)
+    if (pin == RADIOLIB_NC) {
       return 0;
+    }
+
     this->pinMode(pin, INPUT);
     uint32_t start = this->micros();
     while (this->digitalRead(pin) != state) {
-      if ((this->micros() - start) > timeout)
+      if ((this->micros() - start) > timeout) {
         return 0;
+      }
     }
+
     uint32_t startPulse = this->micros();
     while (this->digitalRead(pin) == state) {
-      if ((this->micros() - startPulse) > timeout)
+      if ((this->micros() - startPulse) > timeout) {
         return 0;
+      }
     }
+
     return (this->micros() - startPulse);
   }
 
   void spiBegin() {
     DPORT_SET_PERI_REG_MASK(DPORT_PERIP_CLK_EN_REG, DPORT_SPI2_CLK_EN);
     DPORT_CLEAR_PERI_REG_MASK(DPORT_PERIP_RST_EN_REG, DPORT_SPI2_RST);
+
     this->spi->slave.val = 0;
     this->spi->pin.val = 0;
     this->spi->user.val = 0;
     this->spi->user.usr_mosi = 1;
     this->spi->user.usr_miso = 1;
     this->spi->user.doutdin = 1;
-    for (uint8_t i = 0; i < 16; i++)
+
+    for (uint8_t i = 0; i < 16; i++) {
       this->spi->data_buf[i] = 0;
+    }
+
     this->spi->clock.val = spiFrequencyToClockDiv(2000000);
 
     this->pinMode(this->spiSCK, OUTPUT);
     this->pinMode(this->spiMISO, INPUT);
     this->pinMode(this->spiMOSI, OUTPUT);
 
-    // USING THE v6.0 ROM NAMESPACES
-    gpio_matrix_out(this->spiSCK, HSPICLK_OUT_IDX, false, false);
-    gpio_matrix_in(this->spiMISO, HSPIQ_OUT_IDX, false);
-    gpio_matrix_out(this->spiMOSI, HSPID_IN_IDX, false,
-                        false); // Add this one too if it's there
+    rom_gpio_matrix_out(this->spiSCK, HSPICLK_OUT_IDX, false, false);
+    rom_gpio_matrix_in(this->spiMISO, HSPIQ_OUT_IDX, false);
+    rom_gpio_matrix_out(this->spiMOSI, HSPID_IN_IDX, false, false);
   }
 
   void spiBeginTransaction() {}
@@ -209,22 +237,23 @@ public:
     this->spi->miso_dlen.usr_miso_dbitlen = 7;
     this->spi->data_buf[0] = b;
     this->spi->cmd.usr = 1;
-    while (this->spi->cmd.usr)
-      ;
+    while (this->spi->cmd.usr) {
+    }
     return (this->spi->data_buf[0] & 0xFF);
   }
 
   void spiTransfer(uint8_t *out, size_t len, uint8_t *in) {
-    for (size_t i = 0; i < len; i++)
+    for (size_t i = 0; i < len; i++) {
       in[i] = spiTransferByte(out[i]);
+    }
   }
 
   void spiEndTransaction() {}
 
   void spiEnd() {
-    gpio_matrix_out(this->spiSCK, MATRIX_DETACH_OUT_SIG, false, false);
-    gpio_matrix_in(this->spiMISO, MATRIX_DETACH_IN_LOW_PIN, false);
-    gpio_matrix_out(this->spiMOSI, MATRIX_DETACH_OUT_SIG, false, false);
+    rom_gpio_matrix_out(this->spiSCK, MATRIX_DETACH_OUT_SIG, false, false);
+    rom_gpio_matrix_in(this->spiMISO, MATRIX_DETACH_IN_LOW_PIN, false);
+    rom_gpio_matrix_out(this->spiMOSI, MATRIX_DETACH_OUT_SIG, false, false);
   }
 
 private:

@@ -29,7 +29,7 @@ class ImageProcessorThread(QThread):
                     if sim_counter == 3:
                         # After ~6 seconds, trigger the image!
                         self.status_update.emit("Stereoscopic Image Ready\n")
-                        self.image_ready.emit("test_image.png")
+                        self.image_ready.emit("test_image.jpeg")
                     elif sim_counter < 3:
                         self.status_update.emit("Simulating image processing...\n")
                 
